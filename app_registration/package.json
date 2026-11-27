@@ -1,0 +1,12 @@
+{
+  "name": "dingtalk-app-registration-example",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "description": "Standalone DingTalk application registration reference implementation",
+  "engines": { "node": ">=18" },
+  "scripts": {
+    "test": "node --test",
+    "start": "node example.mjs"
+  }
+}
