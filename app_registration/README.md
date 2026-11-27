@@ -108,4 +108,10 @@ const currentName = await fetchRobotName(credentials.deviceCode, { signal: contr
 
 测试注入参数 `registerApp(options, dependencies)` 仅供可信离线 transport／clock／wait 使用；替换 transport 会把会话数据交给该实现，不要加载不可信 transport。生产地址固定，默认不跟随 HTTP 重定向，响应体上限 1 MiB。
 
+## 验证范围
+
+- **离线**：自动化测试与 `--mock` 全部通过，不访问真实接口。
+- **线上冒烟（2026-11-27，未扫码）**：直接调用本实现，用真实网络走通了 init、带机器人名称与欢迎语的 begin、首次 poll 返回 `WAITING`，随后取消；没有创建应用，也没有发送欢迎语。线上返回的验证链接为 HTTPS，域名 `open-dev.dingtalk.com`，带预填的 `robotName` 参数。
+- **未实测**：扫码之后的 `SUCCESS` 响应与 `robot_name` 的真实返回、`welcome_message` 的实际发送、device code 的真实有效期、注册后的名称查询、HTTPS 模式的 begin，以及请求在途时被中断的取消。
+
 行为契约见随附的 `CONTRACT.md`。
