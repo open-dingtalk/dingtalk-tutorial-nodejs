@@ -1,4 +1,4 @@
-import { registerApp, fetchRobotName, RegistrationError } from './src/register-app.js';
+import { registerApp, fetchRobotName, buildScopeGrantLink, RegistrationError } from './src/register-app.js';
 
 const USAGE = [
   'Usage: node example.mjs --mock | --run [--robot-name <name>] [--welcome-message <text>]',
@@ -120,6 +120,8 @@ if (!parsed) {
         ? '[MOCK] 注册后再次 poll：服务端未返回机器人名称（模拟）。'
         : `[MOCK] 注册后再次 poll 查询到的当前名称（模拟数据，非服务端返回）: ${current}`);
     }
+    const grantLink = buildScopeGrantLink(credentials.clientId, 'OPEN_CLAW');
+    console.log(`${mock ? '[MOCK] ' : ''}权限补充引导链接（未打开、未授权；仅企业内部应用，需登录所属组织并有应用管理权限）: ${grantLink}`);
     console.log(mock ? '[MOCK] Registration simulation completed.' : 'Registration completed. No credentials were saved and no message connection was started.');
   } catch (error) {
     if (error instanceof RegistrationError) console.error(`${error.code} (${error.stage}): ${error.message}`);

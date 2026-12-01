@@ -23,6 +23,13 @@ node example.mjs --run
 
 这会调用生产环境 init／begin／poll。扫码确认可能创建或连接应用、发布版本并发送欢迎语。示例只展示验证链接、状态和完成提示，不保存或输出 App Secret，也不连接机器人。**生产使用前必须在代码中接入你自己的安全凭据存储**，否则示例结束后不能取回本地结果。不要反复运行示例来“找回”先前创建的应用。
 
+## 运行环境与安装
+
+- 要求 **Node.js 18+**，使用原生 `fetch` 和 ES modules；无第三方运行时依赖。
+- 将本目录复制到工程中，或直接在本目录运行示例；按实际路径导入 `./src/register-app.js`。
+- `src/register-app.d.ts` 提供 TypeScript 类型声明。
+- Channel SDK 是另一组件，版本与安装方式以其公开仓库 README 为准，不要把注册示例的最低版本要求与 Channel SDK 混用。
+
 ## 方法
 
 ```js
@@ -88,12 +95,30 @@ const currentName = await fetchRobotName(credentials.deviceCode, { signal: contr
 - 它是 begin 的**顶层**字段 `welcome_message`，和承载预填名称的 `settings` 互不影响，可以只传其中一个。
 - 是否发送不开放配置。服务端按弱依赖处理：文案发送失败只记日志，不影响注册结果；文案被服务端拒绝（例如超长）则 begin 直接返回业务错误，注册不会继续。
 
+### 权限补充引导
+
+已有企业内部应用需要补齐平台默认权限时，可以生成引导链接，交给当前用户在其私有页面打开：
+
+```js
+import { buildScopeGrantLink } from './src/register-app.js';
+
+const url = buildScopeGrantLink(credentials.clientId, 'OPEN_CLAW');
+```
+
+`clientId` 为应用 AppKey，`source` 可选；两者会正确进行 URL 编码。链接不包含 scope 清单、密钥或注册会话，**打开链接不等于已授权**，本函数也不发起请求。页面会按平台默认权限集、已授权项和在途项实时计算缺项，免审项直接开通，需审项进入既有审批流程。仅支持企业内部应用，操作者须登录应用所属组织，并具备应用管理员、所有者或协作者身份。
+
+注册时可提供 `onScopeGrantReady`，在完整 SUCCESS 后接收 `{ clientId, source, url }` 并交给宿主展示；空白来源不触发该回调。回调不是“权限已补齐”的通知，也不能替代用户确认。已有应用无需重新注册，直接调用 `buildScopeGrantLink` 即可。
+
+调用业务接口遇到老 OAPI `errcode=60011` 或新 API 的 `Forbidden.AccessDenied.AccessTokenPermissionDenied`（HTTP 403）时，可保留原始错误并附带该引导链接，不要吞掉原错误或重新创建应用。
+
 ### 回调与返回值
 
 - `onQRCodeReady` 必填，只调用一次，接收服务端原样链接、userCode、保守剩余秒数 expiresIn，以及用于展示的 Unix 毫秒 expiresAt。时间取本地总预算与设备 TTL 中更早的截止时间，是有效本地验证窗口，不是服务端链接到期时间的权威承诺。
 - `onStatusChange` 可选，仅状态变化时通知，状态含 WAITING、SCANNED、CREATING、SELECTING、PUBLISHING、APPROVING、SUCCESS、FAIL、EXPIRED。
 - 回调必须同步、短时；async／generator 函数会被提前拒绝，普通函数若返回 Promise 也会使流程退出。同步阻塞回调不能被事件循环强行中断；回调结束后重新检查预算与取消。
-- 返回 clientId、clientSecret、mode、deviceCode，以及实际存在的 agentId、robotCode、unifiedAppId、robotName。ID 与名称保持字符串，不把一个字段猜作另一个。
+- 返回 clientId、clientSecret、mode、deviceCode，以及实际存在的 agentId、robotCode、unifiedAppId、robotName、userId、corpId。ID 与名称保持字符串，不把一个字段猜作另一个。
+- `userId` 是完成授权操作的用户 staffId，`corpId` 是应用所属组织标识；服务端未返回时不设置，不从 deviceCode 或其他字段推导。可用于定位权限补充操作者和目标组织，不能替代权限页的操作者身份校验。
+- 当前已核实的运行期回调范围：机器人消息 `/v1.0/im/bot/messages/get`、卡片交互 `/v1.0/card/instances/callback`。它们由 Channel SDK 在建立连接和处理卡片动作时订阅，不是注册时自动配置的完整事件模板；不要据此宣称默认支持 reaction、机器人入退群或文档评论事件。
 - JSON.stringify 和 Node inspect 默认隐藏 clientSecret 与 deviceCode；这不是访问控制。对象展开、解构或显式读取仍可获得真实值，禁止将其写入日志／提交仓库。
 
 ## 流程与错误

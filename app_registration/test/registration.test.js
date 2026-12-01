@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { inspect } from 'node:util';
-import { registerApp, fetchRobotName, RegistrationError } from '../src/register-app.js';
+import { registerApp, fetchRobotName, buildScopeGrantLink, RegistrationError } from '../src/register-app.js';
 import { createHttpTransport } from '../src/registration-api.js';
 
 const PRIVATE = 'private-value-never-log';
@@ -15,6 +15,7 @@ const BEGIN = {
 const SUCCESS = {
   errcode: 0, status: 'SUCCESS', client_id: 'test-app', client_secret: PRIVATE,
   agent_id: '900719925474099312345', robot_code: 'test-robot', unified_app_id: 'test-unified', mode: 'STREAM',
+  user_id: 'staff-123', corp_id: 'dingcorp-test',
 };
 
 function fixture({ initial = INIT, begun = BEGIN, results = [SUCCESS], hook } = {}) {
@@ -75,6 +76,40 @@ test('STREAM success preserves string IDs, waits before poll, and redacts creden
   assert.ok(!inspect(result).includes(PRIVATE));
   assert.ok(!JSON.stringify(result).includes(PRIVATE));
   assert.deepEqual(f.statuses.map(s => s.status), ['SUCCESS']);
+});
+
+test('SUCCESS returns the authorized user and organization identifiers', async () => {
+  const f = fixture();
+  const result = await registerApp(f.options, f.deps);
+  assert.equal(result.userId, 'staff-123');
+  assert.equal(result.corpId, 'dingcorp-test');
+  assert.equal(result.toJSON().userId, 'staff-123');
+  assert.equal(result.toJSON().corpId, 'dingcorp-test');
+  assert.ok(!JSON.stringify(result).includes(PRIVATE));
+});
+
+for (const [user_id, corp_id] of [[undefined, undefined], [null, null]]) {
+  test('missing identity fields remain unset', async () => {
+    const f = fixture({ results: [{ ...SUCCESS, user_id, corp_id }] });
+    const result = await registerApp(f.options, f.deps);
+    assert.equal('userId' in result, false);
+    assert.equal('corpId' in result, false);
+  });
+}
+
+test('invalid identity fields are a protocol error', async () => {
+  for (const [user_id, corp_id] of [[123, 'corp'], ['staff', false], [{}, 'corp'], ['staff', []]]) {
+    const f = fixture({ results: [{ ...SUCCESS, user_id, corp_id }] });
+    await assert.rejects(registerApp(f.options, f.deps), errorCode('PROTOCOL_ERROR', 'poll'));
+    assert.equal(f.statuses.length, 0);
+  }
+});
+
+test('identity fields on non-SUCCESS responses are ignored', async () => {
+  const f = fixture({ results: [{ errcode: 0, status: 'WAITING', user_id: 'staff-123', corp_id: 'dingcorp-test' }, { ...SUCCESS, user_id: undefined, corp_id: undefined }] });
+  const result = await registerApp(f.options, f.deps);
+  assert.equal('userId' in result, false);
+  assert.equal('corpId' in result, false);
 });
 
 test('HTTPS maps outgoing URL and requires matching returned mode', async () => {
@@ -572,6 +607,58 @@ test('fetchRobotName surfaces HTTP, API and protocol errors like the poll stage'
     const f = fetchFixture(() => response);
     await assert.rejects(fetchRobotName(PRIVATE, {}, f.deps), errorCode(code, 'poll'));
   }
+});
+
+test('scope grant link uses only clientId and optional source, with correct encoding', () => {
+  assert.equal(buildScopeGrantLink('  ding-app  '), 'https://open-dev.dingtalk.com/page/scope?clientId=ding-app');
+  assert.equal(buildScopeGrantLink('ding-app', ''), 'https://open-dev.dingtalk.com/page/scope?clientId=ding-app&source=');
+  const link = buildScopeGrantLink('应用 & # ? = 😀', '千问 办公');
+  const parsed = new URL(link);
+  assert.equal(parsed.origin + parsed.pathname, 'https://open-dev.dingtalk.com/page/scope');
+  assert.equal(parsed.searchParams.get('clientId'), '应用 & # ? = 😀');
+  assert.equal(parsed.searchParams.get('source'), '千问 办公');
+  assert.equal([...parsed.searchParams.keys()].join(','), 'clientId,source');
+});
+
+test('invalid scope grant inputs fail without requests', async () => {
+  const f = fixture();
+  for (const [clientId, source] of [['', undefined], ['  ', undefined], [null, undefined], [123, undefined], ['ding-app', null], ['ding-app', 123]]) {
+    assert.throws(() => buildScopeGrantLink(clientId, source), errorCode('INVALID_OPTIONS', 'validate'));
+  }
+  await assert.rejects(registerApp({ ...f.options, onScopeGrantReady: async () => {} }, f.deps), errorCode('INVALID_OPTIONS', 'validate'));
+  assert.equal(f.calls.length, 0);
+});
+
+test('scope grant callback runs once after SUCCESS and preserves source attribution', async () => {
+  const f = fixture();
+  const grants = [];
+  const result = await registerApp({ ...f.options, source: 'OPEN_CLAW', onScopeGrantReady: info => grants.push(info) }, f.deps);
+  assert.equal(result.clientId, 'test-app');
+  assert.deepEqual(grants, [{
+    clientId: 'test-app', source: 'OPEN_CLAW',
+    url: 'https://open-dev.dingtalk.com/page/scope?clientId=test-app&source=OPEN_CLAW',
+  }]);
+  assert.equal(Object.hasOwn(grants[0], 'clientSecret'), false);
+  assert.equal(Object.hasOwn(grants[0], 'deviceCode'), false);
+  assert.equal(Object.isFrozen(grants[0]), true);
+});
+
+test('scope grant callback does not fire before SUCCESS or on a blank source', async () => {
+  for (const [source, expected] of [[undefined, 0], ['', 0], ['   ', 0], ['OPEN_CLAW', 1]]) {
+    const f = fixture();
+    let calls = 0;
+    await registerApp({ ...f.options, source, onScopeGrantReady: () => { calls += 1; } }, f.deps);
+    assert.equal(calls, expected);
+  }
+  const f = fixture({ results: [{ errcode: 0, status: 'WAITING' }, { errcode: 0, status: 'FAIL' }] });
+  await assert.rejects(registerApp({ ...f.options, source: 'OPEN_CLAW', onScopeGrantReady: () => assert.fail('no grant on FAIL') }, f.deps), errorCode('REGISTRATION_FAILED', 'poll'));
+});
+
+test('scope grant callback failures are sanitized and stop the result', async () => {
+  const f = fixture();
+  await assert.rejects(registerApp({
+    ...f.options, source: 'OPEN_CLAW', onScopeGrantReady() { throw new Error(PRIVATE); },
+  }, f.deps), errorCode('CALLBACK_ERROR', 'callback'));
 });
 
 test('unknown custom error code and stage cannot leak into diagnostics', () => {

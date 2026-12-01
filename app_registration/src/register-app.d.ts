@@ -23,6 +23,8 @@ export type RegisterAppOptions = ModeOptions & {
   requestTimeoutMs?: number;
   onQRCodeReady: (info: Readonly<QRCodeInfo>) => void;
   onStatusChange?: (info: Readonly<StatusInfo>) => void;
+  /** Called only after SUCCESS; presents a scope-grant link, never grants it. */
+  onScopeGrantReady?: (info: Readonly<ScopeGrantInfo>) => void;
 };
 export declare class RegistrationError extends Error {
   code: string;
@@ -42,11 +44,21 @@ export declare class RegistrationCredentials {
   readonly agentId?: string;
   readonly robotCode?: string;
   readonly unifiedAppId?: string;
+  /** staffId of the user who completed the authorization; optional. */
+  readonly userId?: string;
+  /** corpId of the organization that owns the application; optional. */
+  readonly corpId?: string;
   /** Published, effective robot name returned by the server on SUCCESS; absent when the server did not return one. */
   readonly robotName?: string;
   readonly mode: 'STREAM' | 'HTTPS';
   toJSON(): Record<string, unknown>;
 }
+export interface ScopeGrantInfo {
+  clientId: string;
+  source: string;
+  url: string;
+}
+export declare function buildScopeGrantLink(clientId: string, source?: string): string;
 export interface FetchRobotNameOptions {
   signal?: AbortSignal;
   requestTimeoutMs?: number;

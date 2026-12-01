@@ -11,12 +11,13 @@ const MAX_TIMER_MS = 2_147_483_647;
 // (String.length), welcome_message to fewer than 500 Unicode code points.
 const MAX_ROBOT_NAME_UNITS = 64;
 const MAX_WELCOME_MESSAGE_POINTS = 499;
+const SCOPE_GRANT_URL = 'https://open-dev.dingtalk.com/page/scope';
 const INTERMEDIATE = new Set(['WAITING', 'SCANNED', 'CREATING', 'SELECTING', 'PUBLISHING', 'APPROVING']);
 const TERMINAL = new Set(['SUCCESS', 'FAIL', 'EXPIRED']);
 const OPTIONAL_ID_KEYS = ['agent_id', 'robot_code', 'unified_app_id'];
 const OPTION_KEYS = new Set([
   'source', 'mode', 'outgoingUrl', 'robotName', 'welcomeMessage', 'signal',
-  'timeoutMs', 'requestTimeoutMs', 'onQRCodeReady', 'onStatusChange',
+  'timeoutMs', 'requestTimeoutMs', 'onQRCodeReady', 'onStatusChange', 'onScopeGrantReady',
 ]);
 const FETCH_OPTION_KEYS = new Set(['signal', 'requestTimeoutMs']);
 
@@ -191,7 +192,7 @@ export class RegistrationCredentials {
     // returns the current robot name (and the credentials again), so treat it
     // exactly like a secret.
     this.deviceCode = fields.deviceCode;
-    for (const key of ['agentId', 'robotCode', 'unifiedAppId', 'robotName']) {
+    for (const key of ['agentId', 'robotCode', 'unifiedAppId', 'robotName', 'userId', 'corpId']) {
       if (fields[key] !== undefined) this[key] = fields[key];
     }
     Object.freeze(this);
@@ -207,6 +208,8 @@ export class RegistrationCredentials {
       ...(this.robotCode === undefined ? {} : { robotCode: this.robotCode }),
       ...(this.unifiedAppId === undefined ? {} : { unifiedAppId: this.unifiedAppId }),
       ...(this.robotName === undefined ? {} : { robotName: this.robotName }),
+      ...(this.userId === undefined ? {} : { userId: this.userId }),
+      ...(this.corpId === undefined ? {} : { corpId: this.corpId }),
     };
   }
 
@@ -220,6 +223,7 @@ function validate(options) {
   if (!isRecord(options) || Object.keys(options).some(key => !OPTION_KEYS.has(key))) fail();
   if (!syncFunction(options.onQRCodeReady)) fail();
   if (options.onStatusChange !== undefined && !syncFunction(options.onStatusChange)) fail();
+  if (options.onScopeGrantReady !== undefined && !syncFunction(options.onScopeGrantReady)) fail();
   if (options.source !== undefined && typeof options.source !== 'string') fail();
   const mode = options.mode === undefined ? 'STREAM' : options.mode;
   if (mode !== 'STREAM' && mode !== 'HTTPS') fail();
@@ -237,6 +241,21 @@ function validate(options) {
   const welcomeMessage = optionalText(options.welcomeMessage);
   if (welcomeMessage !== undefined && codePoints(welcomeMessage) > MAX_WELCOME_MESSAGE_POINTS) fail();
   return { ...options, mode, robotName, welcomeMessage, timeoutMs, requestTimeoutMs };
+}
+
+/**
+ * Builds a link to the existing application's scope-grant page. No request is
+ * made and no permission is granted. The page computes the missing default
+ * scopes itself. This is for internal enterprise applications; the operator
+ * must sign in to the owning organization and have the required app role.
+ */
+export function buildScopeGrantLink(clientId, source) {
+  if (!isNonempty(clientId) || (source !== undefined && typeof source !== 'string')) {
+    throw new RegistrationError('INVALID_OPTIONS', 'validate');
+  }
+  const query = new URLSearchParams({ clientId: clientId.trim() });
+  if (source !== undefined) query.set('source', source);
+  return `${SCOPE_GRANT_URL}?${query.toString()}`;
 }
 
 /**
@@ -321,6 +340,13 @@ export async function registerApp(options, dependencies = {}) {
       for (const key of OPTIONAL_ID_KEYS) {
         if (data[key] !== undefined && typeof data[key] !== 'string') throw new RegistrationError('PROTOCOL_ERROR', 'poll');
       }
+      // Identity fields are optional and may explicitly be null; unlike the
+      // opaque IDs above, a null value means "not returned", not bad protocol.
+      for (const key of ['user_id', 'corp_id']) {
+        if (data[key] !== undefined && data[key] !== null && typeof data[key] !== 'string') {
+          throw new RegistrationError('PROTOCOL_ERROR', 'poll');
+        }
+      }
       const mode = data.mode === undefined && cfg.mode === 'STREAM' ? 'STREAM' : data.mode;
       if (mode !== cfg.mode) throw new RegistrationError('PROTOCOL_ERROR', 'poll');
       credentials = new RegistrationCredentials({
@@ -332,6 +358,8 @@ export async function registerApp(options, dependencies = {}) {
         ...(data.agent_id === undefined ? {} : { agentId: data.agent_id }),
         ...(data.robot_code === undefined ? {} : { robotCode: data.robot_code }),
         ...(data.unified_app_id === undefined ? {} : { unifiedAppId: data.unified_app_id }),
+        ...(data.user_id === undefined || data.user_id === null ? {} : { userId: data.user_id }),
+        ...(data.corp_id === undefined || data.corp_id === null ? {} : { corpId: data.corp_id }),
       });
     }
     if (data.status !== previousStatus) {
@@ -342,7 +370,16 @@ export async function registerApp(options, dependencies = {}) {
         remainingSeconds: Math.max(0, Math.floor((deadline - now()) / 1000)),
       });
     }
-    if (credentials) return credentials;
+    if (credentials) {
+      if (cfg.onScopeGrantReady && isNonempty(cfg.source)) {
+        notify(cfg.onScopeGrantReady, {
+          clientId: credentials.clientId,
+          source: cfg.source,
+          url: buildScopeGrantLink(credentials.clientId, cfg.source),
+        });
+      }
+      return credentials;
+    }
     if (data.status === 'FAIL') throw new RegistrationError('REGISTRATION_FAILED', 'poll');
     if (data.status === 'EXPIRED') throw new RegistrationError('SESSION_EXPIRED', 'poll');
   }
